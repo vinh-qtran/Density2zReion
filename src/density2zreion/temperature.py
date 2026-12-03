@@ -209,6 +209,9 @@ def get_21cm_power_spectrum(
     fftw_effort="FFTW_ESTIMATE",
     double_precision=True,
     N_slab=64,
+    density_field_name="OverDensityDM",
+    raw_density=False,
+    box_size=None,
 ):
     """
     Calculate the 21cm power spectrum at each redshift z from the smoothed overdensity and the reionization redshift field, with
@@ -245,6 +248,12 @@ def get_21cm_power_spectrum(
         Whether to work in float64 (True) or float32 (False). Default is True.
     N_slab: int, optional
         Number of x-planes read at a time. Default is 64.
+    density_field_name: str, optional
+        Name of the density dataset in smoothed_grid_file. Default is "OverDensityDM".
+    raw_density: bool, optional
+        If True, smoothed_grid_file holds a raw (unsmoothed) density, converted in memory to 1 + delta = rho / mean; nothing is written to disk. Default is False (an overdensity delta).
+    box_size: float, optional
+        Box size in cMpc. Read from the header ("BoxSize") if not given; pass it for raw files whose header lacks it or uses other units.
 
     Returns:
     -------
@@ -277,9 +286,10 @@ def get_21cm_power_spectrum(
     _redshifts = np.atleast_1d(np.asarray(redshifts, dtype=np.float64))
 
     with h5py.File(smoothed_grid_file, "r") as f:
-        _box_size = f["Header"].attrs["BoxSize"]
-        _N_cell = int(f["Header"].attrs["NumCells"])
-        _a_snap = f["Header"].attrs["Time"]
+        _attrs = f["Header"].attrs if "Header" in f else {}
+        _box_size = box_size if box_size is not None else _attrs["BoxSize"]
+        _N_cell = int(_attrs.get("NumCells", f[density_field_name].shape[0]))
+        _a_snap = _attrs.get("Time", None)
 
     # T = T_mean (1 + deviation) for a smoothed deviation file, T itself otherwise.
     # Files without the "Deviation" flag but with "MeanDensity" are deviations.
@@ -319,7 +329,7 @@ def get_21cm_power_spectrum(
         _growth_factor_ratio = (
             get_growth_factor(1 / (1 + _z), _cosmology_params)
             / get_growth_factor(_a_snap, _cosmology_params)
-            if rescale_density
+            if rescale_density and _a_snap is not None
             else 1.0
         )
         _T_gamma = _cosmology_params["T_CMB0"] * (1 + _z)
@@ -339,8 +349,12 @@ def get_21cm_power_spectrum(
             return _out
 
         # (1 + delta) in real space
-        _field.load_field(smoothed_grid_file, "OverDensityDM", N_slab=N_slab)
-        _field.scale_field(_growth_factor_ratio, 1.0)
+        _mean = _field.load_field(smoothed_grid_file, density_field_name, N_slab=N_slab)
+        if raw_density:
+            # 1 + g (rho / mean - 1) = (g / mean) rho + (1 - g)
+            _field.scale_field(_growth_factor_ratio / _mean, 1.0 - _growth_factor_ratio)
+        else:
+            _field.scale_field(_growth_factor_ratio, 1.0)
 
         # (1 - T_gamma / T_S), if a temperature file is given
         if temperature_grid_file is not None:
